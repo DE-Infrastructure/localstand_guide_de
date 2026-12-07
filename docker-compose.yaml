@@ -24,10 +24,15 @@ x-airflow-common: &airflow-common
     GP_USER: gpadmin
     GP_PASSWORD: gpadmin
     GP_DATABASE: dwh
+    # dbt course on Postgres (dbt_init/profiles.yml, profile dbt)
+    DBT_PASSWORD: postgres
   volumes:
     # Shared SELinux labels also allow these mounts on Fedora/RHEL hosts.
     - ./airflow/dags:/opt/airflow/dags:ro,z
     - ./dbt_project:/dbt:ro,z
+    # dbt course: projects from ./dbt init (dbt_init/<name>) — the course project and the student's own.
+    # target/ and logs/ go to the Airflow logs volume (DBT_TARGET_PATH in the Dockerfile).
+    - ./dbt_init:/opt/airflow/dbt_init:ro,z
     - ./scripts:/opt/airflow/scripts:ro,z
     - ./greenplum:/opt/airflow/greenplum:ro,z
     - airflow-logs-volume:/opt/airflow/logs
@@ -162,11 +167,152 @@ services:
         condition: service_healthy
     restart: 'no'
 
+  # dbt course on Postgres: docker compose --profile dbt up ... (see dbt_course/README.md).
+  # Raw data for the course: dbt_course/sql/raw.sql, loaded on the first start.
+  dbt-postgres:
+    profiles: [dbt]
+    image: postgres:16.6@sha256:557fea37a744d5f4c8faab304b0a90858b53ab119735a88c131fd19dab802f36
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: dwh
+    ports: ["127.0.0.1:${DBT_POSTGRES_PORT:-5434}:5432"]
+    volumes:
+      - dbt-db-volume:/var/lib/postgresql/data
+      - ./dbt_course/sql/raw.sql:/docker-entrypoint-initdb.d/raw.sql:ro,z
+    healthcheck:
+      # TCP is unavailable during the image's temporary initialization server.
+      test: ["CMD-SHELL", "PGPASSWORD=postgres psql -h 127.0.0.1 -U postgres -d dwh -tAc 'SELECT count(*) FROM raw.orders' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+    networks: [backend]
+
+  # One-shot dbt CLI for the course; ./dbt <command> runs it via docker compose run.
+  # A separate profile keeps it out of docker compose up.
+  dbt:
+    profiles: [dbt-cli]
+    build: .
+    image: localstand-airflow:2.10.5-dbt1.5
+    user: "${AIRFLOW_UID:-50000}:0"
+    entrypoint: ["/opt/dbt-venv/bin/dbt"]
+    command: ["--version"]
+    working_dir: /opt/airflow/dbt_init
+    environment:
+      # Projects and their profiles.yml live in dbt_init/ (./dbt init). For a project command
+      # ./dbt sets the project folder, and target/ and logs/ stay next to its models.
+      DBT_PROFILES_DIR: /opt/airflow/dbt_init
+      DBT_TARGET_PATH: /tmp/dbt/target
+      DBT_LOG_PATH: /tmp/dbt/logs
+      DBT_PASSWORD: postgres
+    volumes:
+      - ./dbt_init:/opt/airflow/dbt_init:z
+    restart: 'no'
+    networks: [backend]
+
+  # ClickHouse course (clickhouse/README.md). Name the services, otherwise Airflow starts too:
+  #   docker compose --profile clickhouse up --detach --wait clickhouse
+  #   docker compose --profile clickhouse-cluster up --detach --wait clickhouse clickhouse-2 clickhouse-3 clickhouse-4
+  # Node clickhouse also runs the embedded ClickHouse Keeper and loads database lab on first start.
+  clickhouse:
+    profiles: [clickhouse, clickhouse-cluster]
+    image: &clickhouse-image clickhouse/clickhouse-server:26.8.37.168@sha256:a56702852d7c8055a021a42a3a60f49daa49e9204a949ea033e51bb327948648
+    hostname: clickhouse
+    environment: &clickhouse-env
+      CLICKHOUSE_PASSWORD: clickhouse
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: '1'
+      CH_SHARD: '01'
+      CH_REPLICA: clickhouse
+      TZ: Etc/UTC
+    ports:
+      - "127.0.0.1:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "127.0.0.1:${CLICKHOUSE_TCP_PORT:-9000}:9000"
+    volumes:
+      - clickhouse-data-volume:/var/lib/clickhouse
+      - ./clickhouse/config.d/stand.xml:/etc/clickhouse-server/config.d/stand.xml:ro,z
+      - ./clickhouse/keeper.xml:/etc/clickhouse-server/config.d/keeper.xml:ro,z
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro,z
+    ulimits: &clickhouse-ulimits
+      nofile: {soft: 262144, hard: 262144}
+    healthcheck:
+      # lab.users is loaded last by clickhouse/init/lab.sql.
+      test: ["CMD-SHELL", "clickhouse-client -q 'SELECT count() FROM lab.users' | grep -qx 100000"]
+      interval: 5s
+      timeout: 5s
+      start_period: 60s
+      retries: 30
+    restart: unless-stopped
+    networks: [backend]
+
+  clickhouse-2:
+    profiles: [clickhouse-cluster]
+    image: *clickhouse-image
+    hostname: clickhouse-2
+    environment:
+      <<: *clickhouse-env
+      CH_SHARD: '01'
+      CH_REPLICA: clickhouse-2
+    volumes:
+      - clickhouse-2-data-volume:/var/lib/clickhouse
+      - ./clickhouse/config.d/stand.xml:/etc/clickhouse-server/config.d/stand.xml:ro,z
+    ulimits: *clickhouse-ulimits
+    healthcheck: &clickhouse-ping
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 30
+    depends_on: &clickhouse-depends-on
+      clickhouse:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [backend]
+
+  clickhouse-3:
+    profiles: [clickhouse-cluster]
+    image: *clickhouse-image
+    hostname: clickhouse-3
+    environment:
+      <<: *clickhouse-env
+      CH_SHARD: '02'
+      CH_REPLICA: clickhouse-3
+    volumes:
+      - clickhouse-3-data-volume:/var/lib/clickhouse
+      - ./clickhouse/config.d/stand.xml:/etc/clickhouse-server/config.d/stand.xml:ro,z
+    ulimits: *clickhouse-ulimits
+    healthcheck: *clickhouse-ping
+    depends_on: *clickhouse-depends-on
+    restart: unless-stopped
+    networks: [backend]
+
+  clickhouse-4:
+    profiles: [clickhouse-cluster]
+    image: *clickhouse-image
+    hostname: clickhouse-4
+    environment:
+      <<: *clickhouse-env
+      CH_SHARD: '02'
+      CH_REPLICA: clickhouse-4
+    volumes:
+      - clickhouse-4-data-volume:/var/lib/clickhouse
+      - ./clickhouse/config.d/stand.xml:/etc/clickhouse-server/config.d/stand.xml:ro,z
+    ulimits: *clickhouse-ulimits
+    healthcheck: *clickhouse-ping
+    depends_on: *clickhouse-depends-on
+    restart: unless-stopped
+    networks: [backend]
+
 volumes:
   source-db-volume:
   greenplum-data-volume:
   airflow-db-v16-volume:
   airflow-logs-volume:
+  dbt-db-volume:
+  clickhouse-data-volume:
+  clickhouse-2-data-volume:
+  clickhouse-3-data-volume:
+  clickhouse-4-data-volume:
 
 networks:
   backend:

@@ -165,4 +165,7 @@ cython_debug/
 dbt_project/target/
 dbt_project/logs/
 dbt_project/dbt_packages/
+# dbt init projects; the folder itself stays so Docker does not create it as root
+dbt_init/*
+!dbt_init/.gitkeep
 artifacts/

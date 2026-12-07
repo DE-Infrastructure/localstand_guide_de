@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# dbt для курса на Postgres без установки на компьютер:
+# команда уходит в контейнер с dbt 1.5 из образа стенда.
+#   ./dbt init shop                     — создать проект курса в папке dbt_init/ (урок «Основы»)
+#   ./dbt --project shop debug          — команда в проекте курса dbt_init/shop
+#   ./dbt --project shop run --select example.staging
+#   ./dbt --project my_shop run         — команда в своём проекте dbt_init/my_shop
+#   ./dbt --project shop docs serve     — документация на http://localhost:8081
+# Сначала подними стенд с Postgres курса:
+#   docker compose --profile dbt up --build --detach --wait --wait-timeout 600
+set -eo pipefail
+cd "$(dirname "$0")"
+
+# Проект курса: его создают на уроке командой ./dbt init shop.
+# Без --project команда идёт в него.
+COURSE_PROJECT=shop
+
+if [ -z "$(docker compose --profile dbt ps --status running --quiet dbt-postgres 2>/dev/null)" ]; then
+  echo "Postgres курса не запущен. Подними стенд:" >&2
+  echo "  docker compose --profile dbt up --build --detach --wait --wait-timeout 600" >&2
+  exit 1
+fi
+
+# --project <имя>: свой проект из dbt_init/<имя>. Без флага — проект курса.
+PROJECT=""
+if [ "${1:-}" = "--project" ]; then
+  PROJECT="${2:-}"
+  if [ -z "$PROJECT" ] || [ ! -f "dbt_init/$PROJECT/dbt_project.yml" ]; then
+    echo "Нет проекта dbt_init/$PROJECT/. Создай его: ./dbt init $PROJECT" >&2
+    exit 1
+  fi
+  shift 2
+  if [ "${1:-}" = "init" ]; then
+    echo "init пишут без --project: ./dbt init $PROJECT" >&2
+    exit 1
+  fi
+fi
+
+EXTRA=()
+NEEDS_PROJECT=1
+case "${1:-}" in
+  init)
+    # Новый проект появляется в dbt_init/, профиль — в dbt_init/profiles.yml.
+    NEEDS_PROJECT=0
+    mkdir -p dbt_init
+    echo "Новый проект появится в папке dbt_init/." >&2
+    ;;
+  ""|--version|-v|--help|-h|help)
+    NEEDS_PROJECT=0
+    ;;
+  docs)
+    if [ "${2:-}" = "serve" ]; then
+      # Сайт документации работает в контейнере: открываем его порт на компьютере.
+      # 8080 занят Airflow, поэтому без --port берём 8081.
+      PORT=""
+      PREV=""
+      for ARG in "$@"; do
+        case "$ARG" in --port=*) PORT="${ARG#--port=}" ;; esac
+        if [ "$PREV" = "--port" ]; then PORT="$ARG"; fi
+        PREV="$ARG"
+      done
+      if [ -z "$PORT" ]; then
+        PORT=8081
+        set -- "$@" --port "$PORT"
+      fi
+      EXTRA=(--publish "127.0.0.1:$PORT:$PORT")
+    fi
+    ;;
+esac
+
+if [ -z "$PROJECT" ] && [ "$NEEDS_PROJECT" = 1 ]; then
+  PROJECT="$COURSE_PROJECT"
+  if [ ! -f "dbt_init/$PROJECT/dbt_project.yml" ]; then
+    echo "Нет проекта курса dbt_init/$PROJECT/. Создай его: ./dbt init $PROJECT (урок «Основы»)." >&2
+    echo "Команда для своего проекта: ./dbt --project <имя> …" >&2
+    exit 1
+  fi
+fi
+
+if [ -n "$PROJECT" ]; then
+  # Профиль — dbt_init/profiles.yml (его пишет ./dbt init), target/ и logs/ — в папке проекта.
+  EXTRA+=(--workdir "/opt/airflow/dbt_init/$PROJECT"
+          --env "DBT_TARGET_PATH=/opt/airflow/dbt_init/$PROJECT/target"
+          --env "DBT_LOG_PATH=/opt/airflow/dbt_init/$PROJECT/logs")
+fi
+
+# На Linux и в WSL папки стенда принадлежат тебе, а контейнер по умолчанию работает
+# от пользователя 50000 — без этого dbt не сможет писать в dbt_init/, target/ и logs/.
+# Поэтому там контейнер запускается от твоего пользователя. На macOS и Windows это не нужно.
+if [ "$(uname -s)" = "Linux" ]; then
+  EXTRA+=(--user "$(id -u):0" --env HOME=/tmp)
+fi
+
+TTY_FLAG=""
+if [ ! -t 0 ] || [ ! -t 1 ]; then TTY_FLAG="-T"; fi
+# Без строк «Container … Creating» перед выводом dbt (если Compose это умеет).
+PROGRESS=""
+if docker compose --progress quiet version >/dev/null 2>&1; then PROGRESS="--progress quiet"; fi
+exec docker compose $PROGRESS run --rm --no-deps $TTY_FLAG ${EXTRA[@]+"${EXTRA[@]}"} dbt "$@"

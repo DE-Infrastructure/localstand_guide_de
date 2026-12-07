@@ -98,6 +98,7 @@ cd localstand_guide_de
 | Airflow + dbt | `docker compose up --build --detach --wait --wait-timeout 600` | Интерфейс, scheduler и служебная база Airflow |
 | Добавить Postgres с учебными данными | `docker compose --profile source up --build --detach --wait --wait-timeout 600` | Airflow + dbt + источник `client-postgres` |
 | Весь DWH с Greenplum | `docker compose --profile dwh up --build --detach --wait --wait-timeout 600` | Все сервисы и готовая цепочка до витрины |
+| Курс dbt на Postgres | `docker compose --profile dbt up --build --detach --wait --wait-timeout 600` | Airflow + отдельный Postgres курса dbt с сырыми данными; проекты dbt — в `dbt_init/` |
 
 Команды запуска выполняй из корня репозитория. Они подходят и для первого запуска, и для добавления сервисов к уже работающему стенду. `.env` создавать не требуется. Первый запуск собирает образ, поэтому может занять несколько минут.
 
@@ -121,6 +122,15 @@ docker compose exec -T airflow-scheduler python /opt/airflow/scripts/smoke_test.
 Профиль `dwh` добавляет источник и Greenplum. Postgres сам заполнится при первом создании тома. Одноразовый сервис `dwh-init` дождётся готовности баз и Airflow, снимет DAG `academy_dwh` с паузы. На новой установке расписание `@once` создаст первый запуск: загрузка raw → dbt → тесты → проверка витрины. Вторая команда дождётся его завершения и напечатает `PASS` с контрольными показателями.
 
 Connections уже настроены. Импортировать CSV, добавлять DAG через интерфейс и вручную запускать dbt не требуется. Если первый запуск уже был выполнен на сохранённых томах, новый `@once` не создаётся; для повторного расчёта используй `docker compose exec -T airflow-scheduler airflow dags trigger academy_dwh`.
+
+### Курс dbt на Postgres
+
+```bash
+docker compose --profile dbt up --build --detach --wait --wait-timeout 600
+./dbt init shop
+```
+
+Профиль `dbt` добавляет отдельный Postgres курса (`localhost:5434`, база `dwh`, `postgres` / `postgres`) с сырыми данными. Готового проекта нет: проект курса создаёт `./dbt init shop`, свой — `./dbt init my_shop`, оба — в `dbt_init/`. `./dbt` запускает dbt в контейнере, ставить его на компьютер не нужно. Greenplum и `academy_dwh` для этого не нужны. Команды стенда коротко — в [dbt_course/README.md](dbt_course/README.md).
 
 Репозиторий содержит код и небольшой SQL-генератор данных: текущие исходники и документы занимают около 350 КБ без Git-истории. Основной объём скачивания — Docker-образы; данные для всех заданий создаются локально. Архитектура образов выбирается автоматически: amd64 для Intel/AMD, arm64 для Apple Silicon и Linux arm64.
 

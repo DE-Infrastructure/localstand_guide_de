@@ -10,6 +10,14 @@ RUN python -m venv /opt/dbt-venv \
     && /opt/dbt-venv/bin/pip check \
     && /opt/dbt-venv/bin/dbt --version
 
+# git: `dbt debug` checks that it exists, `dbt deps` needs it for packages from git repositories.
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+USER airflow
+
 ENV DBT_PROFILES_DIR=/dbt \
     DBT_SEND_ANONYMOUS_USAGE_STATS=false \
     DBT_TARGET_PATH=/opt/airflow/logs/dbt/target \

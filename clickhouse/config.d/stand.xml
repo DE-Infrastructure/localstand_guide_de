@@ -1,0 +1,36 @@
+<!-- Учебный стенд курса ClickHouse: общие настройки всех нод. -->
+<clickhouse>
+    <logger>
+        <level>information</level>
+    </logger>
+
+    <!-- Шард и имя реплики берутся из переменных окружения сервиса (docker-compose.yaml). -->
+    <macros>
+        <shard from_env="CH_SHARD"/>
+        <replica from_env="CH_REPLICA"/>
+    </macros>
+
+    <!-- ClickHouse Keeper встроен в ноду clickhouse (см. keeper.xml). -->
+    <zookeeper>
+        <node>
+            <host>clickhouse</host>
+            <port>9181</port>
+        </node>
+    </zookeeper>
+
+    <!-- Кластер как на инфраструктуре школы: 2 шарда по 2 реплики. Ноды 2–4 поднимает профиль clickhouse-cluster. -->
+    <remote_servers replace="true">
+        <clickhouse_cluster>
+            <shard>
+                <internal_replication>true</internal_replication>
+                <replica><host>clickhouse</host><port>9000</port><user>default</user><password>clickhouse</password></replica>
+                <replica><host>clickhouse-2</host><port>9000</port><user>default</user><password>clickhouse</password></replica>
+            </shard>
+            <shard>
+                <internal_replication>true</internal_replication>
+                <replica><host>clickhouse-3</host><port>9000</port><user>default</user><password>clickhouse</password></replica>
+                <replica><host>clickhouse-4</host><port>9000</port><user>default</user><password>clickhouse</password></replica>
+            </shard>
+        </clickhouse_cluster>
+    </remote_servers>
+</clickhouse>
